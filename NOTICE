@@ -1,0 +1,11 @@
+jobhunt
+Copyright (c) 2026 STR0-0X. Licensed under PolyForm Noncommercial 1.0.0 (see LICENSE).
+
+This project includes third-party data:
+
+src/jobhunt/collect/data/boards.csv
+  Source: storesignalhq/ats-job-boards, https://github.com/storesignalhq/ats-job-boards
+  Snapshot taken 16 November 2026.
+  License: Creative Commons Attribution 4.0 International (CC BY 4.0),
+  https://creativecommons.org/licenses/by/4.0/
+  Not covered by this project's license.
