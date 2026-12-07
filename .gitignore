@@ -1,0 +1,26 @@
+# never published: your claims, your settings, your history.
+facts.md
+facts.md.*
+config.json
+jobs.db
+jobs.db-*
+*.db
+discovered-boards.json
+applications/
+browser-profile/
+
+# CV and any letters rendered to PDF
+*.pdf
+*.docx
+
+# Python and editor clutter
+__pycache__/
+*.pyc
+*.bak
+.DS_Store
+Thumbs.db
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
