@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "jobhunt"
 version = "1.0.0"
-description = "Collects job postings, composes fact-checked applications, and fills application forms for manual submission."
+description = "Collects job postings, composes fact-checked applications, and fills application forms through a browser extension for manual submission."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { file = "LICENSE" }
@@ -24,6 +24,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "jobhunt.collect" = ["data/*.csv"]
+"jobhunt.apply" = ["extension/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

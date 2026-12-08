@@ -400,6 +400,50 @@ def fact_answer(field, ctx):
     return None
 
 
+_RESUME_FILE = re.compile(r"resume|résumé|\bcv\b|curriculum|lebenslauf|_systemfield_resume", re.I)
+
+
+_PHOTO_FILE = re.compile(
+    r"photo|picture|\bimage\b|head ?shot|avatar|portrait|selfie|\bfoto\b|"
+    r"fotografia|immagine|\bbild\b|lichtbild",
+    re.I,
+)
+
+
+def is_photo_field(field):
+    """An upload for a picture of the user: by its label, or by accepting only images."""
+    meta = " ".join([field.get("label") or "", field.get("name") or "", field.get("id") or ""])
+    if _RESUME_FILE.search(meta) or re.search(r"cover", meta, re.I):
+        return False
+    accept = (field.get("accept") or "").lower()
+    images_only = bool(accept) and all(
+        a.strip().startswith("image/")
+        or a.strip() in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic")
+        for a in accept.split(",")
+        if a.strip()
+    )
+    return images_only or bool(_PHOTO_FILE.search(meta))
+
+
+def prepare(fields, ctx):
+    """What plan() needs to know about the whole page before any one field."""
+    ctx["has_letter_field"] = any(
+        re.search(
+            r"cover.?letter|anschreiben|motivation",
+            (f.get("label") or "") + (f.get("name") or "") + (f.get("id") or ""),
+            re.I,
+        )
+        for f in fields
+    )
+    ctx["has_resume_field"] = any(
+        f.get("type") == "file"
+        and _RESUME_FILE.search(
+            " ".join([f.get("label") or "", f.get("name") or "", f.get("id") or ""])
+        )
+        for f in fields
+    )
+
+
 def plan(field: dict, ctx: dict) -> tuple[str, str] | None:
     """What to put in one form field: ("text"|"select"|"file", value) or
     None to leave it for the user."""
@@ -416,11 +460,13 @@ def plan(field: dict, ctx: dict) -> tuple[str, str] | None:
         return None
 
     if kind == "file":
+        if is_photo_field(field):
+            return None  # a picture of the user: never the CV
         if re.search(r"cover", low):
             return ("file", ctx["letter_pdf"]) if ctx.get("letter_pdf") else None
-        if re.search(
-            r"resume|\bcv\b|curriculum|lebenslauf|_systemfield_resume", low
-        ) or not ctx.get("cv_used"):
+        # An unnamed upload gets the CV only when no box on the page asks
+        # for a resume by name, so a "Picture" first can't take it.
+        if _RESUME_FILE.search(low) or not (ctx.get("cv_used") or ctx.get("has_resume_field")):
             if ctx.get("cv"):
                 ctx["cv_used"] = True
                 return ("file", ctx["cv"])
@@ -601,7 +647,7 @@ COLLECT_JS = r"""
                 : (type === 'checkbox' || type === 'radio') ? (el.checked ? 'x' : '')
                 : (el.value || '');
     out.push({key, tag: el.tagName.toLowerCase(), type, name: el.name || '', id: el.id || '',
-              label, value, combobox: el.getAttribute('role') === 'combobox' || !!el.getAttribute('aria-autocomplete'),
+              label, value, accept: el.getAttribute('accept') || '', combobox: el.getAttribute('role') === 'combobox' || !!el.getAttribute('aria-autocomplete'),
               required: !!(el.required || el.getAttribute('aria-required') === 'true' || /\*\s*$/.test(label)),
               options: el.tagName === 'SELECT' ? [...el.options].map(o => o.text.trim()) : []});
   }
@@ -694,10 +740,7 @@ def fill_frame(frame, ctx):
         fields = frame.evaluate(COLLECT_JS)
     except Exception:
         return [], []
-    ctx["has_letter_field"] = any(
-        re.search(r"cover.?letter|anschreiben|motivation", (f["label"] + f["name"] + f["id"]), re.I)
-        for f in fields
-    )
+    prepare(fields, ctx)
     filled, todo, filled_keys, todo_keys = [], [], [], []
     for field in fields:
         step = plan(field, ctx)
@@ -715,26 +758,7 @@ def fill_frame(frame, ctx):
                         loc.select_option(label=opt, timeout=5000)
                         ok = True
                 else:
-                    loc.fill(value, timeout=5000)
-                    ok = True
-                    if field.get("combobox"):
-                        # A typeahead wants one of its own suggestions picked.
-                        frame.wait_for_timeout(700)
-                        opts = frame.locator('[role="option"]')
-                        exact = opts.filter(
-                            has_text=re.compile(r"^\s*" + re.escape(value) + r"\s*$", re.I)
-                        )
-                        sug = (
-                            exact
-                            if exact.count()
-                            else opts.filter(
-                                has_text=re.compile(re.escape(value.split(",")[0]), re.I)
-                            )
-                        )
-                        if value in ("Yes", "No") and not exact.count():
-                            sug = opts.filter(has_text=re.compile(r"^\s*" + value + r"\b", re.I))
-                        if sug.count():
-                            sug.first.click(timeout=3000)
+                    ok = type_into(frame, loc, field, value, ctx)
             except Exception:
                 ok = False
         if ok:
@@ -748,6 +772,69 @@ def fill_frame(frame, ctx):
     except Exception:
         pass
     return filled, todo
+
+
+# Short values go in one key at a time: many dropdowns and location boxes
+# only search when keys are pressed, and "fill" sets the text without any.
+# Long text (letters, answers) is pasted in one go.
+KEY_BY_KEY_MAX = 60
+
+
+KEY_DELAY_MS = 25
+
+
+def type_into(frame, loc, field, value, ctx):
+    """Put value in a text box; in a typeahead, pick one of its own
+    suggestions. Returns False if a typeahead offered nothing that fits,
+    so the field is left red for the user."""
+    typeahead = bool(field.get("combobox"))
+    # A search box finds "Northport", not "Northport, Italy".
+    typed = value.split(",")[0].strip() if typeahead and "," in value else value
+    try:
+        loc.scroll_into_view_if_needed(timeout=1500)
+    except Exception:
+        pass
+    if len(typed) <= KEY_BY_KEY_MAX:
+        try:
+            loc.click(timeout=3000)
+        except Exception:
+            pass
+        try:
+            loc.fill("", timeout=3000)
+            loc.press_sequentially(typed, delay=KEY_DELAY_MS, timeout=10000)
+        except Exception:
+            loc.fill(typed, timeout=5000)
+    else:
+        loc.fill(typed, timeout=5000)
+    if not typeahead:
+        return True
+    opts = frame.locator('[role="option"]')
+    if value in ("Yes", "No"):
+        want = re.compile(r"^\s*" + value + r"\b", re.I)
+    else:
+        want = re.compile(re.escape(typed), re.I)
+    # Suggestions often come from a search a moment after the last key.
+    deadline = time.time() + 3
+    matches = opts.filter(has_text=want)
+    while not matches.count() and time.time() < deadline:
+        frame.wait_for_timeout(150)
+        matches = opts.filter(has_text=want)
+    if not matches.count():
+        return False
+    exact = opts.filter(has_text=re.compile(r"^\s*" + re.escape(value) + r"\s*$", re.I))
+    pick = exact.first if exact.count() else None
+    if pick is None:
+        # Of several "Northport"s, the one in the user's country.
+        parts = [p.strip() for p in value.split(",")[1:] if p.strip()]
+        country = (ctx.get("fields") or {}).get("country") or ""
+        for hint in parts + ([country] if country else []):
+            near = matches.filter(has_text=re.compile(re.escape(hint), re.I))
+            if near.count():
+                pick = near.first
+                break
+    (pick or matches.first).click(timeout=3000)
+    frame.wait_for_timeout(50)
+    return True
 
 
 def fill_page(page, ctx):
@@ -901,6 +988,10 @@ def launch(p):
     """Edge is on every Windows machine, so nothing to download; Chrome
     next; Playwright's own Chromium last."""
     os.makedirs(PROFILE_DIR, exist_ok=True)
+    # Your own language and time zone, so sites show dates and pages the way
+    # they show them to you.
+    locale = os.environ.get("JH_LOCALE", "en-US")
+    timezone_id = os.environ.get("JH_TIMEZONE", "Europe/Rome")
     last = None
     for attempt in range(2):
         for kw in ({"channel": "msedge"}, {"channel": "chrome"}, {}):
@@ -909,6 +1000,8 @@ def launch(p):
                     PROFILE_DIR,
                     headless=bool(os.environ.get("JH_HEADLESS")),
                     no_viewport=True,
+                    locale=locale,
+                    timezone_id=timezone_id,
                     **kw,
                 )
                 ctx.add_init_script(COOKIES_JS)

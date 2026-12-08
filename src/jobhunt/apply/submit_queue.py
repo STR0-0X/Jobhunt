@@ -7,9 +7,10 @@ import re
 import sqlite3
 import sys
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from jobhunt import paths
+from jobhunt.apply import bridge
 from jobhunt.collect import cooldowns, geography, settings
 from jobhunt.letters import evidence_lines, factbase, phrasing
 from jobhunt.models import Row
@@ -305,8 +306,19 @@ document.addEventListener('keydown', e => {
   if(e.key === 'x' && window.__uid) mark(window.__uid, 'expired');
   if(e.key === 'h' && window.__uid) mark(window.__uid, 'hidden');
   if(e.key === 'c' && window.__uid) markCooldown(window.__uid);
-  if(e.key === 'o' && window.__url) window.open(window.__url, '_blank');
+  if(e.key === 'o' && window.__url) openForm(null);
 });
+// With the browser extension installed, the form opens in a tab it knows
+// belongs to this job, so its Fill button knows what to put in. Without
+// it, an ordinary new tab.
+function openForm(ev){
+  if(document.documentElement.dataset.jhExtension && window.__uid){
+    window.postMessage({jobhunt: 'open', uid: window.__uid}, location.origin);
+    return false;
+  }
+  if(!ev) window.open(window.__url, '_blank');
+  return true;
+}
 """
 
 
@@ -541,7 +553,10 @@ applying to, then double-click <b>draft.bat</b>.</p></div>
   {expired_note}
   {thin_note}
   <div>{meta}</div>
-  <a class="go" href="{e(job["url"] or "#")}" target="_blank" rel="noopener">
+  <a class="go" id="jh-open" href="{e(job["url"] or "#")}" target="_blank" rel="noopener"
+     onclick="return openForm(event)"
+     data-jh-uid="{e(job["uid"])}" data-jh-title="{e(job["title"] or "")}"
+     data-jh-company="{e(job["company"] or "")}" data-jh-left="{total}">
     Open application form →</a>
 </div>
 
@@ -706,10 +721,35 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(payload)))
+        origin = self.headers.get("Origin") or ""
+        if origin.startswith("chrome-extension://"):
+            # The browser extension may read the answer; web pages may not.
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.end_headers()
         self.wfile.write(payload)
 
+    def _api(self, method):
+        """The extension's requests (bridge.py). True if this was one."""
+        if not self.path.startswith("/api/"):
+            return False
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        body = self.rfile.read(length) if length else b""
+        code, data = bridge.handle(method, self.path, self.headers, body)
+        self._send(code, json.dumps(data), "application/json")
+        return True
+
+    def do_OPTIONS(self):
+        self._send(
+            204 if (self.headers.get("Origin") or "").startswith("chrome-extension://") else 403,
+            b"",
+            "text/plain",
+        )
+
     def do_GET(self):
+        if self._api("GET"):
+            return
         if self.path not in ("/", "/index.html"):
             self._send(404, "not found", "text/plain")
             return
@@ -729,6 +769,8 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def do_POST(self):
+        if self._api("POST"):
+            return
         if self.path == "/cooldown":
             try:
                 length = int(self.headers.get("Content-Length", 0))
@@ -757,11 +799,16 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-class QueueServer(HTTPServer):
+class QueueServer(ThreadingHTTPServer):
     """One server per port. Python's default lets a second server on Windows
-    bind a port another still holds, and the browser then reaches either."""
+    bind a port another still holds, and the browser then reaches either.
+
+    One thread per request: the browser opens spare connections it sends
+    nothing on, and with one thread the extension's requests waited behind
+    them until they timed out."""
 
     allow_reuse_address = os.name != "nt"
+    daemon_threads = True
 
     def server_bind(self):
         import socket

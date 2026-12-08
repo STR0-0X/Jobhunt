@@ -5,8 +5,8 @@
 A job-search pipeline that runs on your own machine. It collects postings
 from public job feeds and company boards, ranks them against your skills,
 composes a cover letter and screening answers for each job you pick, checks
-every sentence against your own record, and fills the application form in a
-browser. **You** click Submit.
+every sentence against your own record, and fills the application form in
+your own browser through a small extension. **You** click Submit.
 
 ![The dashboard, showing sample postings](docs/dashboard.png)
 <sub>The dashboard, rendered from invented sample postings.</sub>
@@ -19,8 +19,9 @@ flowchart LR
     D --> E[letters<br/>compose letter<br/>and answers]
     F[facts.md<br/>your record] --> E
     E --> G[fact check<br/>every sentence]
-    G --> H[apply<br/>submit queue /<br/>form filler]
-    H --> I[You review<br/>and submit]
+    G --> H[apply<br/>submit queue]
+    H --> X[browser extension<br/>fills the form]
+    X --> I[You review<br/>and submit]
 ```
 
 ## Highlights
@@ -36,19 +37,22 @@ flowchart LR
 - **Tested by attack.** Besides unit tests, a fuzzer (`tools/stress.py`)
   plays a misbehaving model that plants lies in hundreds of phrasings. CI
   fails if one reaches a letter.
+- **Your browser, your hands.** Forms are filled by an extension in the
+  Chrome or Brave you already use, with your own sign-ins, only after you
+  click *Fill this page*. It never clicks Submit and never accepts consent
+  boxes. No automation tool drives the browser.
 - **Honest automation.** It uses public feeds and documented board APIs,
-  and leaves out by default the boards that send applicants to paid sign-ups. The
-  form filler never clicks Submit, never touches consent or diversity
-  questions, and doesn't hide that its browser is automated.
-- **Small footprint.** The collector, dashboard and composer use only
-  Python's standard library. Playwright is needed only for form filling.
+  and leaves out by default the boards that send applicants to paid sign-ups.
+- **Small footprint.** Everything runs on Python's standard library. The
+  extension is plain JavaScript with no build step. Playwright is only used
+  by the tests.
 
 ## Quick start
 
 ```bash
 git clone https://github.com/STR0-0X/jobhunt
 cd jobhunt
-pip install -e ".[forms]"          # or just: pip install -e .
+pip install -e .
 cp config.example.json config.json  # where you can work, what to score
 cp facts.example.md facts.md        # your record: the only source of claims
 jobhunt start                       # collect jobs and open the dashboard
@@ -58,12 +62,37 @@ Then save the jobs you want in the dashboard, and:
 
 ```bash
 jobhunt draft --shortlist   # letters and answers for every saved job
-jobhunt fill                # fill each application form in a browser
-jobhunt queue               # or a copy-and-paste queue instead
+jobhunt queue               # the submit queue, one job at a time
 ```
 
 `jobhunt --help` lists every command. On Windows, `scripts/windows/` has
-double-click launchers for the same four steps.
+double-click launchers for the same three steps.
+
+### The form-filling extension
+
+Load it once:
+
+1. Open `chrome://extensions` (or `brave://extensions`) and turn on
+   **Developer mode**.
+2. Click **Load unpacked** and choose the folder `jobhunt extension` prints
+   (`src/jobhunt/apply/extension` in this repository).
+
+Then, with `jobhunt queue` running:
+
+1. Click **Open application form** on the queue page. The form opens in a
+   new tab with a small panel in the corner.
+2. Click **Fill this page**. Fields are filled from `facts.md`, the drafted
+   letter and the posting; your CV and letter are attached. Green outlines
+   are filled, red ones are yours.
+3. Check the form and click the site's Submit yourself. When the site's
+   thank-you page appears, the job is marked applied and the next job's
+   form opens in the same tab.
+
+It handles plain forms, React lists that search as you type (Greenhouse),
+lists a site builds itself (HiBob), "Add" sections, upload windows, forms
+embedded in another page, and Apply buttons that open a new tab. It only
+talks to the queue server on your own machine (`127.0.0.1`), and the server
+only answers the extension, not web pages.
 
 ## Project layout
 
@@ -71,9 +100,10 @@ double-click launchers for the same four steps.
 src/jobhunt/
   collect/     sources, scoring, location rules, storage, dashboard
   letters/     facts.md, posting reader, composer, fact check, rendering
-  apply/       submit queue and Playwright form filler
+  apply/       submit queue, field rules (autofill), the extension's server
+               (bridge) and the extension itself (apply/extension/)
   cli.py       the `jobhunt` command
-tests/         pytest suite (unit, whole-letter, browser, fuzz)
+tests/         pytest suite (unit, whole-letter, browser, extension, fuzz)
 tools/         stress.py, the adversarial fuzzer
 docs/          ARCHITECTURE.md
 ```
@@ -85,15 +115,16 @@ together and why.
 
 ```bash
 pip install -e ".[dev]"
-python -m playwright install chromium   # for the form-filler tests
-pytest                                  # 44 tests
+python -m playwright install chromium   # for the browser and extension tests
+pytest
 ruff check src tests
 python tools/stress.py 2000             # longer fuzz run, on your own facts.md
 ```
 
-CI runs the linter and the full test suite on every push, including a real
-browser against local copies of Greenhouse, Lever, Ashby and Workable forms
-and a 60-letter fuzz slice.
+CI runs the linter and the full test suite on every push, including the
+extension loaded into a real Chromium and worked through local copies of
+Greenhouse, HiBob, Lever, Ashby and Workable forms, and a 60-letter fuzz
+slice.
 
 ## Configuration
 
@@ -102,16 +133,18 @@ and a 60-letter fuzz slice.
 | `facts.md` | your record: experience, skills, education, projects and the answers forms ask for. Lines containing TODO are ignored. |
 | `config.json` | where you can work, the words a job is scored on, sources and keys |
 
-Both stay on your machine and are ignored by git, along with `jobs.db`,
-`applications/` and the browser profile.
+Both stay on your machine and are ignored by git, along with `jobs.db` and
+`applications/`.
 
 ## Limits
 
 - The "I already live nearby" sentence uses a fixed list of home-area place
   names (`_LOCAL_PLACES` in `letters/letter_body.py`).
 - Postings are understood in English, Italian and German.
-- Forms are filled well on Greenhouse, Ashby, Lever and Workable. Other
-  forms are filled as far as their labels allow.
+- Forms are filled well on Greenhouse, HiBob, Ashby, Lever and Workable.
+  Other forms are filled as far as their labels allow.
+- Questions only you can answer (the evidence for a claim, agreements,
+  optional demographics) are left outlined in red.
 
 ## License
 

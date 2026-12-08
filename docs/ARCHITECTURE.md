@@ -21,12 +21,16 @@ flowchart TB
         FC --> R[rendering<br/>letter, PDF, CV]
     end
     subgraph apply [jobhunt.apply]
-        Q[submit_queue]
-        A[autofill<br/>Playwright]
+        Q[submit_queue<br/>local server]
+        B[bridge<br/>answers the extension]
+        A[autofill<br/>field rules]
+        Q --> B
+        A --> B
     end
+    X[browser extension<br/>in your Chrome / Brave]
     D -- saved jobs --> C
     R -- applications/ --> Q
-    R -- applications/ --> A
+    B <-- fields / answers --> X
 ```
 
 ## Layers
@@ -66,8 +70,10 @@ flowchart TB
 
 | module | responsibility |
 |---|---|
-| `submit_queue` | a local page that serves saved jobs one at a time with copy buttons and status actions |
-| `autofill` | opens each form with Playwright, plans every field from its label, fills what `facts.md` settles, outlines the rest in red, detects the thank-you page. It never submits. |
+| `submit_queue` | a local server: the page that serves saved jobs one at a time with copy buttons and status actions, and the `/api/` routes the extension calls |
+| `autofill` | the field rules: from a field's label, type and options, what `facts.md`, the drafted letter and the posting settle, and what is left to the user |
+| `bridge` | answers the extension: the queue, a plan for every field of a form (with the user's standing answers, "Add" sections, uploads, start dates and salary), the CV and letter files, and status changes. Only requests from an extension origin are answered. |
+| `extension/` | a Manifest V3 extension. `background.js` knows which tab belongs to which job and moves on to the next job; `content.js` reads the form, fills it when the user clicks *Fill this page*, notices the site's thank-you page, and keeps its panel alive on pages that rebuild themselves. It never submits. |
 
 ## Decisions
 
@@ -91,6 +97,20 @@ restriction is in the title or a sentence near the end of the advert. All
 three are read, and statements about benefits or pay ("US only medical
 coverage") are told apart from statements about hiring.
 
+**An extension, not an automated browser.** Filling forms from a
+Playwright-driven browser worked, but sites behind bot protection refused
+it, and it meant a separate browser without the user's sign-ins. The
+extension runs in the user's own browser and only acts on a click, so the
+site sees an ordinary visitor filling in its form. The intelligence stays in
+Python: the extension sends the fields it found and gets back what to do
+with each, so the same rules serve every form and are tested without a
+browser.
+
+**Questions are not profile boxes.** A keyword rule that answers "School"
+must not answer "How did you perform in mathematics at high school?". On a
+question, only answers about that question are kept: drafted answers, the
+permit, salary and tool rules, and the user's standing answers.
+
 **Shared state through modules.** Settings such as `paths.DB_PATH` and the
 model hook `llm.call_model` are module attributes, referenced as
 `module.name`, so a test can replace one in a single place.
@@ -102,9 +122,15 @@ model hook `llm.call_model` are module attributes, referenced as
 - **Whole-letter checks** (`letters.quality`) draft letters for fixed
   postings under eleven simulated model behaviours and check the finished
   text, not the pieces.
-- **Browser tests** run the form filler against local copies of Greenhouse,
+- **Browser tests** run the field rules against local copies of Greenhouse,
   Lever, Ashby and Workable forms, including typeahead dropdowns and cookie
-  banners, and a full queue run with a scripted user.
+  banners.
+- **Extension test** loads the real extension into Chromium and works a
+  queue of eleven jobs from the queue page: nothing typed before *Fill*,
+  a panel the page throws out coming back, React and self-built lists,
+  "Add" sections, upload windows, iframes, Apply buttons that open a new
+  tab, the thank-you page after a navigation, and a look-alike page that
+  must not be able to open jobs.
 - **Adversarial fuzzing**: `tools/stress.py` plays a model that plants
   lies in hundreds of phrasings; a lie that survives into a letter fails.
 - **Mutation testing during development**: each guard was checked by

@@ -111,6 +111,31 @@ FIXTURES = {
       <button onclick="document.body.dataset.pressed='accept'">Got it</button>
       <button onclick="document.body.dataset.pressed='accept'">Accept</button></div>
       <form><button type="button" onclick="document.body.dataset.form='declined'">Decline</button></form>""",
+    # A location search box like the ones that did not work: suggestions
+    # appear only after real key presses, a moment later, and only for what
+    # was typed so far - "Northport, Italy" in full matches nothing. The
+    # Texas one is listed first, so only the country can pick the right one.
+    "location_typeahead": """<form>
+      <label for="loc">Location*</label>
+      <input id="loc" role="combobox" aria-autocomplete="list" aria-required="true">
+      <div id="menu"></div><button>Submit application</button></form>
+      <script>
+      const places = ['Northport, Texas, United States', 'Northport, Westmarch, Italy',
+                      'Treviso, Veneto, Italy'];
+      const inp = document.getElementById('loc'), menu = document.getElementById('menu');
+      inp.addEventListener('keyup', () => {
+        const typed = inp.value.toLowerCase();
+        setTimeout(() => {
+          menu.innerHTML = '';
+          if (typed.length < 3) return;
+          for (const p of places) if (p.toLowerCase().includes(typed)) {
+            const d = document.createElement('div'); d.setAttribute('role', 'option'); d.textContent = p;
+            d.onclick = () => { inp.value = p; inp.dataset.chosen = p; menu.innerHTML = ''; };
+            menu.appendChild(d);
+          }
+        }, 300);
+      });
+      </script>""",
     "thanks": "<h1>Thank you for applying!</h1><p>We've received your application.</p>",
     "closed": "<h1>This job is no longer accepting applications</h1>",
     "board": """<h1>Data Analyst at Acme</h1>
@@ -306,6 +331,13 @@ def test_autofill_what_facts_md_settles_permits_past_employers_certificates_pa()
     ) == ("text", "Yes")
     assert F(label="Are you authorized to work in Italy?", tag="select") == ("select", "Yes")
     assert F(label="Do you require sponsorship to work in Italy?") == ("text", "No")
+    for _q in (
+        "Are you authorized to work in the UK?",
+        "Right to work in the U.K.?",
+        "Are you eligible to work in the United Kingdom?",
+    ):
+        assert autofill.places_in(_q) == ["uk"], (_q, autofill.places_in(_q))
+        assert F(label=_q) == ("text", "No"), _q
     assert F(label="Are you legally authorized to work in the United States or Italy?") is None, (
         "a mixed answer was forced to Yes or No"
     )
@@ -528,6 +560,15 @@ def test_autofill_what_facts_md_settles_permits_past_employers_certificates_pa()
             assert todo == ["Are you legally authorized to work in the country where you live?*"], (
                 todo
             )
+
+            # Location typeaheads: typed key by key, the city only, and the
+            # suggestion in the user's country picked.
+            page.goto(base + "location_typeahead")
+            filled, todo = autofill.fill_page(page, dict(ctx, cv_used=False))
+            assert (
+                page.eval_on_selector("#loc", "e => e.dataset.chosen || ''")
+                == "Northport, Westmarch, Italy"
+            ), (val("#loc"), filled, todo)
 
             page.goto(base + "ashby")
             autofill.fill_page(page, dict(ctx, cv_used=False))

@@ -23,8 +23,9 @@ Finding jobs
 
 Applying
   draft [options]    write letters and answers for saved jobs (draft --help)
-  queue              the submit queue: one job at a time, with copy buttons
-  fill               fill application forms in a browser; you click Submit
+  queue              the submit queue; with the browser extension loaded, it
+                     fills each form when you click Fill. You click Submit.
+  extension          print the folder to load as an unpacked extension
 
 Setup
   doctor             diagnose a broken setup
@@ -73,10 +74,10 @@ def main(argv=None):
 
         sys.argv = ["jobhunt queue"] + rest
         submit_queue.main()
-    elif cmd == "fill":
-        from jobhunt.apply import autofill
+    elif cmd == "extension":
+        from jobhunt.apply import bridge
 
-        autofill.main()
+        print(bridge.EXTENSION_DIR)
     elif cmd == "doctor":
         from jobhunt import doctor
 
